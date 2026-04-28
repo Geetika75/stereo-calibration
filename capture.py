@@ -4,7 +4,7 @@ import os
 import time
 
 # ── CONFIG ───────────────────────────────────────────────
-LEFT_CAM_ID  = 1        # change if needed
+LEFT_CAM_ID  = 1       # change if needed
 RIGHT_CAM_ID = 2        # change if needed
 CAPTURE_W    = 1280
 CAPTURE_H    = 720
@@ -42,11 +42,24 @@ def flush(capL, capR, n=20):
         capL.grab()
         capR.grab()
 
+def center_crop(frame, crop_w, crop_h):
+    h, w = frame.shape[:2]
+    start_x = (w - crop_w) // 2
+    start_y = (h - crop_h) // 2
+    return frame[start_y:start_y+crop_h, start_x:start_x+crop_w]
 
 def main():
     print("Opening cameras with DSHOW backend...")
     capL = setup_camera(LEFT_CAM_ID)
     capR = setup_camera(RIGHT_CAM_ID)
+
+    print("LEFT actual:",
+      capL.get(cv2.CAP_PROP_FRAME_WIDTH),
+      capL.get(cv2.CAP_PROP_FRAME_HEIGHT))
+
+    print("RIGHT actual:",
+      capR.get(cv2.CAP_PROP_FRAME_WIDTH),
+      capR.get(cv2.CAP_PROP_FRAME_HEIGHT))
 
     if not capL.isOpened():
         print(f"ERROR: Could not open LEFT camera at index {LEFT_CAM_ID}")
@@ -84,7 +97,12 @@ def main():
             print("Frame read failed — retrying...")
             time.sleep(0.1)
             continue
+        
+        # Crop both to same region
+        CROP_W, CROP_H = 900, 600   # tweak this
 
+        frameL = center_crop(frameL, CROP_W, CROP_H)
+        frameR = center_crop(frameR, CROP_W, CROP_H)
         # Resize for display only
         dispL = cv2.resize(frameL, (DISP_W, DISP_H))
         dispR = cv2.resize(frameR, (DISP_W, DISP_H))
