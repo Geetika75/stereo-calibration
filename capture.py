@@ -1,153 +1,177 @@
-import cv2
+"""
+Captures stereo image pairs from two external USB webcams and saves them
+to disk. Calibration is handled separately in another script.
+
+Controls during capture:
+    SPACE  – save current frame pair (hold board still first!)
+    ESC    – quit
+"""
+
+import cv2 as cv
 import numpy as np
 import os
+import threading
 import time
 
-# ── CONFIG ───────────────────────────────────────────────
-LEFT_CAM_ID  = 1       # change if needed
-RIGHT_CAM_ID = 2        # change if needed
-CAPTURE_W    = 1280
-CAPTURE_H    = 720
-FPS          = 30
-SAVE_DIR     = "images"
-DISP_W, DISP_H = 800, 450
-# ─────────────────────────────────────────────────────────
+# CONFIG 
 
-os.makedirs(f"{SAVE_DIR}/left",  exist_ok=True)
-os.makedirs(f"{SAVE_DIR}/right", exist_ok=True)
+# webcam (if any) is index 0, so external USB webcams typically start at 1.
+# Run with --list-cameras if you're not sure which index is which.
+LEFT_CAM_INDEX  = 0
+RIGHT_CAM_INDEX = 1
 
+FRAME_WIDTH     = 1280
+FRAME_HEIGHT    = 720
 
-def setup_camera(cam_id):
-    cap = cv2.VideoCapture(cam_id, cv2.CAP_DSHOW)   # CAP_DSHOW fixes Windows index issue
-    cap.set(cv2.CAP_PROP_FOURCC,       cv2.VideoWriter_fourcc(*"MJPG"))
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH,  CAPTURE_W)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAPTURE_H)
-    cap.set(cv2.CAP_PROP_FPS,          FPS)
-    cap.set(cv2.CAP_PROP_BUFFERSIZE,   1)
-    return cap
+BOARD_ROWS      = 6          # inner corners rows, not squares
+BOARD_COLS      = 9          # inner corners cols, not squares
+PAIRS_NEEDED    = 30
+SAVE_DIR        = "calib_imgs"
 
 
-def sync_grab(capL, capR):
-    """Grab both frames at nearly the same time, then retrieve."""
-    capL.grab()
-    capR.grab()
-    retL, fL = capL.retrieve()
-    retR, fR = capR.retrieve()
-    return retL, fL, retR, fR
+# HELPER: LIST AVAILABLE CAMERAS 
 
-
-def flush(capL, capR, n=20):
-    """Flush stale buffered frames."""
-    for _ in range(n):
-        capL.grab()
-        capR.grab()
-
-def center_crop(frame, crop_w, crop_h):
-    h, w = frame.shape[:2]
-    start_x = (w - crop_w) // 2
-    start_y = (h - crop_h) // 2
-    return frame[start_y:start_y+crop_h, start_x:start_x+crop_w]
-
-def main():
-    print("Opening cameras with DSHOW backend...")
-    capL = setup_camera(LEFT_CAM_ID)
-    capR = setup_camera(RIGHT_CAM_ID)
-
-    print("LEFT actual:",
-      capL.get(cv2.CAP_PROP_FRAME_WIDTH),
-      capL.get(cv2.CAP_PROP_FRAME_HEIGHT))
-
-    print("RIGHT actual:",
-      capR.get(cv2.CAP_PROP_FRAME_WIDTH),
-      capR.get(cv2.CAP_PROP_FRAME_HEIGHT))
-
-    if not capL.isOpened():
-        print(f"ERROR: Could not open LEFT camera at index {LEFT_CAM_ID}")
-        print("Try changing LEFT_CAM_ID to 0, 1, 2, or 3 at the top of this file.")
-        return
-    if not capR.isOpened():
-        print(f"ERROR: Could not open RIGHT camera at index {RIGHT_CAM_ID}")
-        print("Try changing RIGHT_CAM_ID to 0, 1, 2, or 3 at the top of this file.")
-        return
-
-    print("Warming up cameras (2s)...")
-    flush(capL, capR, n=60)
-    time.sleep(0.5)
-
-    # Confirm actual resolution
-    retL, fL, retR, fR = sync_grab(capL, capR)
-    if retL and retR:
-        print(f"  LEFT  camera: {fL.shape[1]}x{fL.shape[0]}")
-        print(f"  RIGHT camera: {fR.shape[1]}x{fR.shape[0]}")
-    else:
-        print("ERROR: Cameras opened but could not read frames.")
-        capL.release(); capR.release()
-        return
-
-    print("\nPress  SPACE or S  to save a pair")
-    print("Press  Q           to quit\n")
-
-    WIN = "Stereo Capture  |  SPACE=save   Q=quit"
-    count = 0
-
-    while True:
-        retL, frameL, retR, frameR = sync_grab(capL, capR)
-
-        if not retL or not retR:
-            print("Frame read failed — retrying...")
-            time.sleep(0.1)
-            continue
-        
-        # Crop both to same region
-        CROP_W, CROP_H = 900, 600   # tweak this
-
-        frameL = center_crop(frameL, CROP_W, CROP_H)
-        frameR = center_crop(frameR, CROP_W, CROP_H)
-        # Resize for display only
-        dispL = cv2.resize(frameL, (DISP_W, DISP_H))
-        dispR = cv2.resize(frameR, (DISP_W, DISP_H))
-
-        # Label each side
-        cv2.putText(dispL, f"LEFT  — saved: {count}", (15, 35),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 0), 2)
-        cv2.putText(dispR, "RIGHT", (15, 35),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 0), 2)
-
-        combined = np.hstack([dispL, dispR])
-        cv2.imshow(WIN, combined)
-
-        key = cv2.waitKey(1) & 0xFF
-
-        if key == ord('q'):
-            print("Quitting.")
-            break
-
-        elif key in (ord('s'), ord(' '), 13):   # S, Space, or Enter
-            # Flush buffer then grab a fresh clean frame
-            flush(capL, capR, n=3)
-            retL, frameL, retR, frameR = sync_grab(capL, capR)
-
-            if retL and retR:
-                path_l = f"{SAVE_DIR}/left/img_{count:02d}.png"
-                path_r = f"{SAVE_DIR}/right/img_{count:02d}.png"
-                cv2.imwrite(path_l, frameL)
-                cv2.imwrite(path_r, frameR)
-                count += 1
-                print(f"  ✅ Saved pair {count:02d}  →  {path_l}  |  {path_r}")
-
-                # Green flash confirmation
-                flash = np.full_like(combined, (0, 200, 0))
-                cv2.imshow(WIN, cv2.addWeighted(combined, 0.5, flash, 0.5, 0))
-                cv2.waitKey(300)
+def list_cameras(max_index=10):
+    """Quickly probe camera indices to help you identify left/right cams."""
+    print("Probing camera indices...")
+    for i in range(max_index):
+        cap = cv.VideoCapture(i, cv.CAP_DSHOW if os.name == "nt" else cv.CAP_ANY)
+        if cap.isOpened():
+            ok, frame = cap.read()
+            if ok:
+                print(f"  Index {i}: OK  (frame shape {frame.shape})")
             else:
-                print("  ❌ Frame read failed on save attempt")
+                print(f"  Index {i}: opened but no frame")
+            cap.release()
+        else:
+            print(f"  Index {i}: not available")
 
-    capL.release()
-    capR.release()
-    cv2.destroyAllWindows()
-    print(f"\nDone — {count} pairs saved to '{SAVE_DIR}/left' and '{SAVE_DIR}/right'")
-    print("Next step: python calibrate.py")
 
+# CAMERA READER THREAD 
+
+class CameraReader(threading.Thread):
+    def __init__(self, index, name="cam", width=FRAME_WIDTH, height=FRAME_HEIGHT):
+        super().__init__(daemon=True, name=name)
+        self.index  = index
+        self.width  = width
+        self.height = height
+        self._lock  = threading.Lock()
+        self._frame = None
+        self._ok    = False
+        self._stop  = threading.Event()
+
+    def run(self):
+        # CAP_DSHOW improves startup reliability on Windows; harmless to
+        # fall back to default backend elsewhere.
+        backend = cv.CAP_DSHOW if os.name == "nt" else cv.CAP_ANY
+        cap = cv.VideoCapture(self.index, backend)
+        cap.set(cv.CAP_PROP_FRAME_WIDTH, self.width)
+        cap.set(cv.CAP_PROP_FRAME_HEIGHT, self.height)
+        cap.set(cv.CAP_PROP_BUFFERSIZE, 1)
+
+        if not cap.isOpened():
+            print(f"[{self.name}] Cannot open camera index {self.index}")
+            return
+        print(f"[{self.name}] Camera {self.index} opened")
+
+        while not self._stop.is_set():
+            ok, frame = cap.read()
+            if not ok:
+                time.sleep(0.02)
+                continue
+            with self._lock:
+                self._frame = frame
+                self._ok    = True
+        cap.release()
+
+    def get_frame(self):
+        with self._lock:
+            return self._ok, (self._frame.copy() if self._frame is not None else None)
+
+    def stop(self):
+        self._stop.set()
+
+
+# STEP 1: CAPTURE PAIRS 
+
+def capture_pairs():
+    os.makedirs(SAVE_DIR, exist_ok=True)
+
+    reader0 = CameraReader(LEFT_CAM_INDEX, "cam0-left")
+    reader1 = CameraReader(RIGHT_CAM_INDEX, "cam1-right")
+    reader0.start()
+    reader1.start()
+
+    print("Waiting for cameras to warm up...")
+    time.sleep(2.0)
+
+    saved   = 0
+    criteria = (cv.TERM_CRITERIA_EPS + cv.TERM_CRITERIA_MAX_ITER, 30, 0.001)
+    board_size = (BOARD_COLS, BOARD_ROWS)
+
+    print(f"\nCapturing {PAIRS_NEEDED} pairs.")
+    print("Position the checkerboard, hold it STILL, then press SPACE to capture.")
+    print("Green overlay = board detected in BOTH cameras. Only save green frames.\n")
+
+    while saved < PAIRS_NEEDED:
+        ok0, f0 = reader0.get_frame()
+        ok1, f1 = reader1.get_frame()
+        if not ok0 or not ok1 or f0 is None or f1 is None:
+            time.sleep(0.01)
+            continue
+
+        g0 = cv.cvtColor(f0, cv.COLOR_BGR2GRAY)
+        g1 = cv.cvtColor(f1, cv.COLOR_BGR2GRAY)
+        ret0, corners0 = cv.findChessboardCorners(g0, board_size, None)
+        ret1, corners1 = cv.findChessboardCorners(g1, board_size, None)
+
+        disp0 = f0.copy()
+        disp1 = f1.copy()
+
+        both_found = ret0 and ret1
+        color = (0, 255, 0) if both_found else (0, 0, 255)
+
+        if ret0:
+            cv.drawChessboardCorners(disp0, board_size, corners0, ret0)
+        if ret1:
+            cv.drawChessboardCorners(disp1, board_size, corners1, ret1)
+
+        status = f"[{saved}/{PAIRS_NEEDED}]  {'BOARD DETECTED - press SPACE' if both_found else 'Move board so BOTH cameras see it'}"
+        cv.putText(disp0, status, (10, 30), cv.FONT_HERSHEY_SIMPLEX, 0.65, color, 2)
+        cv.putText(disp1, status, (10, 30), cv.FONT_HERSHEY_SIMPLEX, 0.65, color, 2)
+
+        combined = np.hstack([
+            cv.resize(disp0, (640, 360)),
+            cv.resize(disp1, (640, 360)),
+        ])
+        cv.imshow("Stereo Calibration Capture  |  LEFT  --  RIGHT", combined)
+
+        key = cv.waitKey(1) & 0xFF
+        if key == 27:
+            break
+        if key == 32 and both_found:   # SPACE
+            # Subpixel refine
+            c0 = cv.cornerSubPix(g0, corners0, (11, 11), (-1, -1), criteria)
+            c1 = cv.cornerSubPix(g1, corners1, (11, 11), (-1, -1), criteria)
+
+            cv.imwrite(os.path.join(SAVE_DIR, f"left_{saved:03d}.png"),  f0)
+            cv.imwrite(os.path.join(SAVE_DIR, f"right_{saved:03d}.png"), f1)
+            saved += 1
+            print(f"  Saved pair {saved}/{PAIRS_NEEDED}")
+
+    reader0.stop()
+    reader1.stop()
+    cv.destroyAllWindows()
+    print(f"\nCapture done. {saved} pairs saved to '{SAVE_DIR}/'")
+    return saved
+
+
+# MAIN 
 
 if __name__ == "__main__":
-    main()
+    import sys
+
+    if "--list-cameras" in sys.argv:
+        list_cameras()
+    else:
+        capture_pairs()
